@@ -4,15 +4,18 @@
   "type": "module",
   "scripts": {
     "dev": "concurrently -k \"npm:dev:client\" \"npm:dev:server\"",
-    "dev:client": "vite --host 0.0.0.0",
+    "dev:client": "next dev --hostname 0.0.0.0",
     "dev:server": "tsx watch server/index.ts",
-    "build": "npm run typecheck && vite build",
-    "typecheck": "tsc -p tsconfig.app.json --noEmit && tsc -p tsconfig.server.json --noEmit",
+    "build": "npm run typecheck && next build",
+    "typecheck": "tsc --noEmit",
     "test": "tsx --test src/youtube.test.ts",
-    "start": "tsx server/index.ts"
+    "start": "next start --hostname 0.0.0.0"
   },
   "dependencies": {
+    "@vercel/functions": "^3.12.1",
     "dotenv": "^18.0.10",
+    "ioredis": "^6.1.1",
+    "next": "^16.5.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "ws": "^8.18.0"
@@ -22,10 +25,8 @@
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "@types/ws": "^8.5.14",
-    "@vitejs/plugin-react": "^4.3.4",
     "concurrently": "^9.1.2",
     "tsx": "^4.19.2",
-    "typescript": "^5.7.3",
-    "vite": "^6.0.7"
+    "typescript": "^5.7.3"
   }
 }

@@ -20,7 +20,7 @@ type YouTubeSearchResult = {
   thumbnail: string
 }
 
-const port = Number(process.env.PORT ?? 3001)
+const port = Number(process.env.SIGNAL_PORT ?? process.env.PORT ?? 3001)
 const allowedWebOrigins = new Set(
   (process.env.WEB_ORIGIN ?? '').split(',').map((origin) => origin.trim()).filter(Boolean),
 )

@@ -1,5 +1,8 @@
 node_modules
 dist
-.env
-/server/.env
+.next
+out
+*.tsbuildinfo
+.env*
+!.env.example
 .DS_Store

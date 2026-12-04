@@ -1,6 +1,8 @@
+"use client"
+
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
-import { parseYouTubeVideoId } from './youtube'
+import { parseYouTubeVideoId } from '../src/youtube'
 
 type Room = { id: string; name: string; displayName: string }
 type Participant = { id: string; name: string }
@@ -50,22 +52,19 @@ declare global {
 const rtcConfiguration: RTCConfiguration = {
   iceServers: [
     { urls: 'stun:stun.l.google.com:19302' },
-    ...(import.meta.env.VITE_TURN_URL
+    ...(process.env.NEXT_PUBLIC_TURN_URL
       ? [{
-          urls: import.meta.env.VITE_TURN_URL,
-          username: import.meta.env.VITE_TURN_USERNAME,
-          credential: import.meta.env.VITE_TURN_CREDENTIAL,
+          urls: process.env.NEXT_PUBLIC_TURN_URL,
+          username: process.env.NEXT_PUBLIC_TURN_USERNAME,
+          credential: process.env.NEXT_PUBLIC_TURN_CREDENTIAL,
         }]
       : []),
   ],
 }
-const configuredSignalServerUrl = import.meta.env.VITE_SIGNAL_SERVER_URL?.replace(/\/+$/, '')
-const configuredWebSocketUrl = configuredSignalServerUrl
+const configuredLocalSignalUrl = process.env.NEXT_PUBLIC_SIGNAL_SERVER_URL?.replace(/\/+$/, '')
+const configuredLocalWebSocketUrl = configuredLocalSignalUrl
   ?.replace(/^http:/, 'ws:')
   .replace(/^https:/, 'wss:')
-const configuredHttpUrl = configuredSignalServerUrl
-  ?.replace(/^ws:/, 'http:')
-  .replace(/^wss:/, 'https:')
 
 function loadYouTubeApi(): Promise<YouTubeApi> {
   if (window.YT) return Promise.resolve(window.YT)
@@ -117,7 +116,7 @@ function MediaTile({
 
 export default function App() {
   const [name, setName] = useState('')
-  const [roomInput, setRoomInput] = useState(() => new URLSearchParams(window.location.search).get('room') ?? '')
+  const [roomInput, setRoomInput] = useState('')
   const [room, setRoom] = useState<Room | null>(null)
   const [localStream, setLocalStream] = useState<MediaStream>()
   const [displayStream, setDisplayStream] = useState<MediaStream>()
@@ -136,7 +135,7 @@ export default function App() {
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [connection, setConnection] = useState<'connecting' | 'connected' | 'disconnected'>('connecting')
-  const [now, setNow] = useState(new Date())
+  const [localTime, setLocalTime] = useState('')
 
   const socketRef = useRef<WebSocket | undefined>(undefined)
   const localStreamRef = useRef<MediaStream | undefined>(undefined)
@@ -157,6 +156,10 @@ export default function App() {
   const youtubeCommandRef = useRef<YouTubeCommand | undefined>(undefined)
   const playerVideoIdRef = useRef('')
   const youtubeSearchControllerRef = useRef<AbortController | undefined>(undefined)
+
+  useEffect(() => {
+    setRoomInput(new URLSearchParams(window.location.search).get('room') ?? '')
+  }, [])
 
   const send = useCallback((message: unknown) => {
     const socket = socketRef.current
@@ -312,73 +315,13 @@ export default function App() {
   useEffect(() => {
     if (!room) return
     let active = true
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-    const socketUrl = configuredWebSocketUrl
-      ? `${configuredWebSocketUrl}/signal`
-      : `${protocol}//${window.location.host}/signal`
-    const socket = new WebSocket(socketUrl)
-    socketRef.current = socket
-    setConnection('connecting')
-
-    socket.onopen = () => {
-      if (active) send({ type: 'join', roomId: room.id, name: room.displayName })
-    }
-    socket.onmessage = (event) => {
-      if (!active) return
-      try {
-        const message = JSON.parse(event.data as string) as SignalMessage
-        if (message.type === 'connected') clientIdRef.current = message.clientId
-        if (message.type === 'room-joined') {
-          clientIdRef.current = message.clientId
-          setConnection('connected')
-          for (const peer of message.peers) {
-            remoteNamesRef.current.set(peer.id, peer.name)
-            openPeerConnection(peer)
-          }
-          if (message.youtubeState) {
-            const { videoId: sharedVideoId, time, isPlaying, updatedAt } = message.youtubeState
-            const currentTime = time + (isPlaying ? Math.max(0, Date.now() - updatedAt) / 1000 : 0)
-            applyYouTubeCommand({
-              videoId: sharedVideoId,
-              action: isPlaying ? 'play' : 'pause',
-              time: currentTime,
-            })
-          }
-        }
-        if (message.type === 'peer-joined') openPeerConnection(message.peer)
-        if (message.type === 'peer-left') {
-          peerConnectionsRef.current.get(message.peerId)?.close()
-          peerConnectionsRef.current.delete(message.peerId)
-          remoteStreamsRef.current.delete(message.peerId)
-          screenAudioSendersRef.current.delete(message.peerId)
-          makingOfferRef.current.delete(message.peerId)
-          ignoredOffersRef.current.delete(message.peerId)
-          pendingCandidatesRef.current.delete(message.peerId)
-          remoteNamesRef.current.delete(message.peerId)
-          setRemoteParticipants((current) => current.filter((peer) => peer.id !== message.peerId))
-        }
-        if (message.type === 'signal') {
-          void handleSignal(message.from, message.payload).catch((reason: unknown) => {
-            setError(reason instanceof Error ? `Call setup failed: ${reason.message}` : 'Call setup failed.')
-          })
-        }
-        if (message.type === 'youtube') applyYouTubeCommand(message.payload)
-        if (message.type === 'error') setError(message.message)
-      } catch {
-        setError('The meeting server sent an unreadable response.')
-      }
-    }
-    socket.onclose = () => {
-      if (active) setConnection('disconnected')
-    }
-    socket.onerror = () => {
-      if (active) setError('Could not connect to the meeting server. Please try again.')
-    }
-
-    return () => {
-      active = false
-      socket.close()
-      if (socketRef.current === socket) socketRef.current = undefined
+    let reconnectTimer: number | undefined
+    let reconnectAttempts = 0
+    let currentSocket: WebSocket | undefined
+    const socketUrl = process.env.NODE_ENV === 'development'
+      ? `${configuredLocalWebSocketUrl ?? `ws://${window.location.hostname}:3001`}/signal`
+      : `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}/signal`
+    const clearPeerConnections = () => {
       for (const connection of peerConnectionsRef.current.values()) connection.close()
       peerConnectionsRef.current.clear()
       remoteNamesRef.current.clear()
@@ -388,6 +331,86 @@ export default function App() {
       ignoredOffersRef.current.clear()
       pendingCandidatesRef.current.clear()
       setRemoteParticipants([])
+    }
+
+    const connect = () => {
+      if (!active) return
+      const socket = new WebSocket(socketUrl)
+      currentSocket = socket
+      socketRef.current = socket
+      setConnection('connecting')
+
+      socket.onopen = () => {
+        if (active) send({ type: 'join', roomId: room.id, name: room.displayName })
+      }
+      socket.onmessage = (event) => {
+        if (!active) return
+        try {
+          const message = JSON.parse(event.data as string) as SignalMessage
+          if (message.type === 'connected') clientIdRef.current = message.clientId
+          if (message.type === 'room-joined') {
+            clientIdRef.current = message.clientId
+            reconnectAttempts = 0
+            setConnection('connected')
+            for (const peer of message.peers) {
+              remoteNamesRef.current.set(peer.id, peer.name)
+              openPeerConnection(peer)
+            }
+            if (message.youtubeState) {
+              const { videoId: sharedVideoId, time, isPlaying, updatedAt } = message.youtubeState
+              const currentTime = time + (isPlaying ? Math.max(0, Date.now() - updatedAt) / 1000 : 0)
+              applyYouTubeCommand({
+                videoId: sharedVideoId,
+                action: isPlaying ? 'play' : 'pause',
+                time: currentTime,
+              })
+            }
+          }
+          if (message.type === 'peer-joined') openPeerConnection(message.peer)
+          if (message.type === 'peer-left') {
+            peerConnectionsRef.current.get(message.peerId)?.close()
+            peerConnectionsRef.current.delete(message.peerId)
+            remoteStreamsRef.current.delete(message.peerId)
+            screenAudioSendersRef.current.delete(message.peerId)
+            makingOfferRef.current.delete(message.peerId)
+            ignoredOffersRef.current.delete(message.peerId)
+            pendingCandidatesRef.current.delete(message.peerId)
+            remoteNamesRef.current.delete(message.peerId)
+            setRemoteParticipants((current) => current.filter((peer) => peer.id !== message.peerId))
+          }
+          if (message.type === 'signal') {
+            void handleSignal(message.from, message.payload).catch((reason: unknown) => {
+              setError(reason instanceof Error ? `Call setup failed: ${reason.message}` : 'Call setup failed.')
+            })
+          }
+          if (message.type === 'youtube') applyYouTubeCommand(message.payload)
+          if (message.type === 'error') setError(message.message)
+        } catch {
+          setError('The meeting server sent an unreadable response.')
+        }
+      }
+      socket.onclose = () => {
+        if (!active) return
+        setConnection('disconnected')
+        clientIdRef.current = ''
+        clearPeerConnections()
+        const delay = Math.min(1000 * 2 ** reconnectAttempts, 30_000)
+        reconnectAttempts += 1
+        reconnectTimer = window.setTimeout(connect, delay)
+      }
+      socket.onerror = () => {
+        if (active) setError('Could not connect to the meeting server. Reconnecting…')
+      }
+    }
+
+    connect()
+
+    return () => {
+      active = false
+      if (reconnectTimer !== undefined) window.clearTimeout(reconnectTimer)
+      currentSocket?.close()
+      if (socketRef.current === currentSocket) socketRef.current = undefined
+      clearPeerConnections()
     }
   }, [room, send, openPeerConnection, handleSignal, applyYouTubeCommand])
 
@@ -453,7 +476,9 @@ export default function App() {
   }, [room, videoId, broadcastYouTube, applyYouTubeCommand])
 
   useEffect(() => {
-    const timer = window.setInterval(() => setNow(new Date()), 30_000)
+    const updateTime = () => setLocalTime(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }))
+    updateTime()
+    const timer = window.setInterval(updateTime, 30_000)
     return () => window.clearInterval(timer)
   }, [])
 
@@ -622,7 +647,7 @@ export default function App() {
     try {
       const params = new URLSearchParams({ q: query })
       if (pageToken) params.set('pageToken', pageToken)
-      const response = await fetch(`${configuredHttpUrl ?? ''}/api/youtube/search?${params}`, { signal: controller.signal })
+      const response = await fetch(`/api/youtube/search?${params}`, { signal: controller.signal })
       const body = await response.json() as {
         items?: YouTubeSearchResult[]
         nextPageToken?: string
@@ -727,7 +752,7 @@ export default function App() {
             <div className="visual-note">A room of your own <span>✳</span></div>
           </div>
         </section>
-        <footer className="landing-footer"><span>MADE FOR THE MOMENTS IN BETWEEN</span><span>{now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} · YOUR LOCAL TIME</span></footer>
+        <footer className="landing-footer"><span>MADE FOR THE MOMENTS IN BETWEEN</span><span>{localTime} · YOUR LOCAL TIME</span></footer>
       </main>
     )
   }
@@ -753,7 +778,7 @@ export default function App() {
             {participants.length === 1 && <div className="empty-participant"><div className="empty-icon">✳</div><strong>Your room, your pace.</strong><span>Share the invite when you&apos;re ready.</span></div>}
           </div>
           <div className="stage-footer">
-            <div className="meeting-clock"><span className="clock-mark">◷</span>{now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}<span className="clock-separator">·</span><span>{participants.length} here</span></div>
+            <div className="meeting-clock"><span className="clock-mark">◷</span>{localTime}<span className="clock-separator">·</span><span>{participants.length} here</span></div>
             <div className="meeting-controls">
               <button className={`control-button ${!microphoneEnabled ? 'is-off' : ''}`} onClick={toggleMicrophone} title={microphoneEnabled ? 'Turn microphone off' : 'Turn microphone on'}><span>{microphoneEnabled ? '♩' : '♩̸'}</span></button>
               <button className={`control-button ${!cameraEnabled ? 'is-off' : ''}`} onClick={toggleCamera} title={cameraEnabled ? 'Turn camera off' : 'Turn camera on'}><span>{cameraEnabled ? '▣' : '▧'}</span></button>
