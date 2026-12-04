@@ -59,6 +59,13 @@ const rtcConfiguration: RTCConfiguration = {
       : []),
   ],
 }
+const configuredSignalServerUrl = import.meta.env.VITE_SIGNAL_SERVER_URL?.replace(/\/+$/, '')
+const configuredWebSocketUrl = configuredSignalServerUrl
+  ?.replace(/^http:/, 'ws:')
+  .replace(/^https:/, 'wss:')
+const configuredHttpUrl = configuredSignalServerUrl
+  ?.replace(/^ws:/, 'http:')
+  .replace(/^wss:/, 'https:')
 
 function loadYouTubeApi(): Promise<YouTubeApi> {
   if (window.YT) return Promise.resolve(window.YT)
@@ -306,7 +313,10 @@ export default function App() {
     if (!room) return
     let active = true
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-    const socket = new WebSocket(`${protocol}//${window.location.host}/signal`)
+    const socketUrl = configuredWebSocketUrl
+      ? `${configuredWebSocketUrl}/signal`
+      : `${protocol}//${window.location.host}/signal`
+    const socket = new WebSocket(socketUrl)
     socketRef.current = socket
     setConnection('connecting')
 
@@ -612,7 +622,7 @@ export default function App() {
     try {
       const params = new URLSearchParams({ q: query })
       if (pageToken) params.set('pageToken', pageToken)
-      const response = await fetch(`/api/youtube/search?${params}`, { signal: controller.signal })
+      const response = await fetch(`${configuredHttpUrl ?? ''}/api/youtube/search?${params}`, { signal: controller.signal })
       const body = await response.json() as {
         items?: YouTubeSearchResult[]
         nextPageToken?: string

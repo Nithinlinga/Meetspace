@@ -21,9 +21,30 @@ type YouTubeSearchResult = {
 }
 
 const port = Number(process.env.PORT ?? 3001)
+const allowedWebOrigins = new Set(
+  (process.env.WEB_ORIGIN ?? '').split(',').map((origin) => origin.trim()).filter(Boolean),
+)
+
 function respondJson(response: import('node:http').ServerResponse, status: number, body: unknown) {
   response.writeHead(status, { 'content-type': 'application/json; charset=utf-8' })
   response.end(JSON.stringify(body))
+}
+
+function configureApiCors(request: import('node:http').IncomingMessage, response: import('node:http').ServerResponse) {
+  const origin = request.headers.origin
+  if (!origin) return true
+  const allowed = allowedWebOrigins.size > 0
+    ? allowedWebOrigins.has(origin)
+    : process.env.NODE_ENV !== 'production'
+  if (!allowed) {
+    respondJson(response, 403, { error: 'This web origin is not allowed to use the signaling service.' })
+    return false
+  }
+  response.setHeader('access-control-allow-origin', allowedWebOrigins.size > 0 ? origin : '*')
+  if (allowedWebOrigins.size > 0) response.setHeader('vary', 'Origin')
+  response.setHeader('access-control-allow-methods', 'GET, OPTIONS')
+  response.setHeader('access-control-allow-headers', 'Content-Type')
+  return true
 }
 
 const httpServer = createServer(async (request, response) => {
@@ -33,6 +54,12 @@ const httpServer = createServer(async (request, response) => {
   }
   const requestUrl = new URL(request.url ?? '/', 'http://localhost')
   if (requestUrl.pathname === '/api/youtube/search') {
+    if (!configureApiCors(request, response)) return
+    if (request.method === 'OPTIONS') {
+      response.writeHead(204)
+      response.end()
+      return
+    }
     if (request.method !== 'GET') {
       response.setHeader('allow', 'GET')
       respondJson(response, 405, { error: 'Method not allowed.' })
@@ -246,6 +273,16 @@ webSocketServer.on('connection', (socket) => {
 
 httpServer.on('upgrade', (request, socket, head) => {
   if (request.url !== '/signal') {
+    socket.destroy()
+    return
+  }
+  const origin = request.headers.origin
+  if (
+    origin &&
+    (allowedWebOrigins.size > 0
+      ? !allowedWebOrigins.has(origin)
+      : process.env.NODE_ENV === 'production')
+  ) {
     socket.destroy()
     return
   }
